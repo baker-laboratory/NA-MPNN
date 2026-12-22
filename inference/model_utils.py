@@ -33,8 +33,8 @@ class ProteinMPNN(nn.Module):
         if self.model_type == "na_mpnn":
             self.restype_to_int = restype_to_int
             self.W_v = nn.Linear(node_features, hidden_dim, bias=True)
-            self.features = ProteinFeaturesNA(node_features, 
-                                              edge_features, 
+            self.features = ProteinFeaturesNA(node_features=node_features,
+                                              edge_features=edge_features,
                                               top_k=k_neighbors, 
                                               atom_dict=atom_dict, 
                                               polytype_to_int=polytype_to_int, 
