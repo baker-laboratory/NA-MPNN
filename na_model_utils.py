@@ -551,8 +551,8 @@ class ProteinMPNN(nn.Module):
 
         self.mask_token = restype_to_int["MAS"]
 
-        self.features = ProteinFeatures(node_features, 
-                                        edge_features,
+        self.features = ProteinFeatures(node_features=node_features,
+                                        edge_features=edge_features,
                                         top_k=k_neighbors,
                                         atom_dict=atom_dict,
                                         polytype_to_int=polytype_to_int,
