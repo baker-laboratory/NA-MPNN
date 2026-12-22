@@ -3940,7 +3940,7 @@ def align_ppms(ppms, S, chain_labels, protein_mask, dna_mask, rna_mask):
 
         # Subset based on residue type.
         residue_type_mask_rna = \
-            np.array([restype in NAConstants.rna_restypes for restype in NAConstants.na_mpnn_restypes])
+            np.array([NAConstants.na_mpnn_restype_to_int[restype] for restype in NAConstants.rna_restypes])
         aligned_ppm_rna = aligned_ppm_rna[:, residue_type_mask_rna]
         S_one_hot_rna = S_one_hot_rna[:, residue_type_mask_rna]
 
@@ -6005,7 +6005,7 @@ def score_specificity_prediction(reference_ppms_list_str,
 
         # Subset based on residue type.
         residue_type_mask_rna = \
-            np.array([restype in NAConstants.rna_restypes for restype in NAConstants.na_mpnn_restypes])
+            np.array([NAConstants.na_mpnn_restype_to_int[restype] for restype in NAConstants.rna_restypes])
         aligned_ppm_rna = aligned_ppm_rna[:, residue_type_mask_rna]
         subject_ppm_rna = subject_ppm_rna[:, residue_type_mask_rna]
         
