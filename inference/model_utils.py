@@ -5,6 +5,16 @@ import torch.nn as nn
 import itertools
 import sys
 
+
+def _order_fixed_first(randn, design_mask):
+    """Randomize within fixed/design categories without crossing them."""
+    random_order = torch.argsort(torch.abs(randn), dim=-1, stable=True)
+    categories = torch.broadcast_to(design_mask > 0, randn.shape)
+    categories = torch.gather(categories, -1, random_order)
+    category_order = torch.argsort(categories.int(), dim=-1, stable=True)
+    return torch.gather(random_order, -1, category_order)
+
+
 class ProteinMPNN(nn.Module):
     def __init__(self, 
                  num_letters=21, 
@@ -126,7 +136,7 @@ class ProteinMPNN(nn.Module):
         h_V, h_E, E_idx = self.encode(feature_dict)
 
         chain_mask = mask*chain_mask #update chain_M to include missing regions
-        decoding_order = torch.argsort((chain_mask+0.0001)*(torch.abs(randn))) #[numbers will be smaller for places where chain_M = 0.0 and higher for places where chain_M = 1.0]
+        decoding_order = _order_fixed_first(randn, chain_mask)
         if len(symmetry_list_of_lists[0])==0 and len(symmetry_list_of_lists)==1:
             E_idx = E_idx.repeat(B_decoder, 1, 1)
             permutation_matrix_reverse = torch.nn.functional.one_hot(decoding_order, num_classes=L).float()
@@ -386,7 +396,7 @@ class ProteinMPNN(nn.Module):
         h_V, h_E, E_idx = self.encode(feature_dict)
 
         chain_mask = mask*chain_mask #update chain_M to include missing regions
-        decoding_order = torch.argsort((chain_mask+0.0001)*(torch.abs(randn))) #[numbers will be smaller for places where chain_M = 0.0 and higher for places where chain_M = 1.0]
+        decoding_order = _order_fixed_first(randn, chain_mask)
 
         permutation_matrix_reverse = torch.nn.functional.one_hot(decoding_order, num_classes=L).float()
         order_mask_backward = torch.einsum('ij, biq, bjp->bqp',(1-torch.triu(torch.ones(L,L, device=device))), permutation_matrix_reverse, permutation_matrix_reverse)
