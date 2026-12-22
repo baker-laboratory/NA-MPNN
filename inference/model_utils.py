@@ -217,6 +217,73 @@ class ProteinMPNN(nn.Module):
                 
             output_dict = {"S": S, "sampling_probs": all_probs, "log_probs": all_log_probs, "decoding_order": decoding_order}
         else:
+            # Partition linked groups into fixed and designed members so all
+            # observed fixed context is decoded before any design position.
+            if B != 1:
+                raise ValueError("Symmetry sampling requires one encoded input")
+            groups = [tuple(group) for group in symmetry_list_of_lists if group]
+            anchors = {}
+            mixed_fixed_groups = set()
+            if groups:
+                members = torch.tensor(list(itertools.chain.from_iterable(groups)), device=device)
+                group_ids = torch.tensor(
+                    [i for i, group in enumerate(groups) for _ in group], device=device
+                ).expand(B, -1)
+                present = mask[:, members].bool()
+                designed = present & chain_mask[:, members].bool()
+                fixed = present & ~chain_mask[:, members].bool()
+                identities = S_true[:, members].long()
+                group_shape = (B, len(groups))
+                min_fixed = torch.full(group_shape, self.num_letters, device=device, dtype=torch.long)
+                max_fixed = torch.full(group_shape, -1, device=device, dtype=torch.long)
+                min_fixed.scatter_reduce_(1, group_ids, identities.masked_fill(~fixed, self.num_letters), reduce="amin")
+                max_fixed.scatter_reduce_(1, group_ids, identities.masked_fill(~fixed, -1), reduce="amax")
+                has_fixed = max_fixed >= 0
+                has_design = torch.zeros(group_shape, device=device, dtype=torch.long)
+                has_design.scatter_reduce_(1, group_ids, designed.long(), reduce="amax")
+                has_design = has_design.bool()
+                if (has_fixed & (min_fixed != max_fixed)).any():
+                    raise ValueError("Symmetry group contains incompatible fixed token identities")
+                mixed = has_fixed & has_design
+                anchor = min_fixed.clamp(max=self.num_letters - 1)
+                if mixed.any():
+                    member_anchor = anchor.gather(1, group_ids)
+                    member_mixed = mixed.gather(1, group_ids)
+                    dna_ids = torch.tensor(
+                        [self.restype_to_int.get(k, -1) for k in ("DA", "DC", "DG", "DT")], device=device
+                    )
+                    rna_ids = torch.tensor(
+                        [self.restype_to_int.get(k, -1) for k in ("A", "C", "G", "U")], device=device
+                    )
+                    compatible = (
+                        (feature_dict["protein_mask"][:, members].bool() & (member_anchor < 20))
+                        | (feature_dict["dna_mask"][:, members].bool() & torch.isin(member_anchor, dna_ids))
+                        | (feature_dict["rna_mask"][:, members].bool() & torch.isin(member_anchor, rna_ids))
+                    )
+                    if (designed & member_mixed & ~compatible).any():
+                        raise ValueError("Fixed symmetry identity is incompatible with a designed polymer")
+                    omit_mask = feature_dict.get("omit_mask")
+                    if omit_mask is not None:
+                        omitted = omit_mask[:, members].bool().gather(
+                            2, member_anchor.unsqueeze(-1)
+                        ).squeeze(-1)
+                        if (designed & member_mixed & omitted).any():
+                            raise ValueError("Fixed symmetry identity is omitted at a designed member")
+                has_fixed = has_fixed.repeat(B_decoder, 1)
+                has_design = has_design.repeat(B_decoder, 1)
+                anchor = anchor.repeat(B_decoder, 1)
+                groups_with_fixed = has_fixed.any(dim=0).tolist()
+                categories = chain_mask[0].bool().tolist()
+                for i, group in enumerate(groups):
+                    design_members = tuple(t for t in group if categories[t])
+                    fixed_members = tuple(t for t in group if not categories[t])
+                    if fixed_members and design_members:
+                        mixed_fixed_groups.add(fixed_members)
+                    if design_members and groups_with_fixed[i]:
+                        anchors[design_members] = (has_fixed[:, i], has_design[:, i], anchor[:, i])
+            else:
+                categories = chain_mask[0].bool().tolist()
+
             #weights for symmetric design
             symmetry_weights = torch.ones([L], device=device, dtype=torch.float32)
             for i1, item_list in enumerate(symmetry_list_of_lists):
@@ -224,13 +291,16 @@ class ProteinMPNN(nn.Module):
                     symmetry_weights[item] = symmetry_weights_list_of_lists[i1][i2]
 
             new_decoding_order = []
-            for t_dec in list(decoding_order[0,].cpu().data.numpy()):
-                if t_dec not in list(itertools.chain(*new_decoding_order)):
-                    list_a = [item for item in symmetry_list_of_lists if t_dec in item]
-                    if list_a:
-                        new_decoding_order.append(list_a[0])
-                    else:
-                        new_decoding_order.append([t_dec])
+            used = set()
+            order = decoding_order[0].tolist()
+            for category in (False, True):
+                for t_dec in order:
+                    if t_dec in used or categories[t_dec] != category:
+                        continue
+                    matches = [group for group in groups if t_dec in group]
+                    subgroup = [t for t in matches[0] if categories[t] == category] if matches else [t_dec]
+                    new_decoding_order.append(subgroup)
+                    used.update(subgroup)
 
             decoding_order = torch.tensor(list(itertools.chain(*new_decoding_order)), device=device)[None,].repeat(B,1)
 
@@ -314,14 +384,24 @@ class ProteinMPNN(nn.Module):
                     print("Choose --model_type flag from currently available models")
                     sys.exit()
 
-                S_t = torch.multinomial(probs_sample, 1)[:,0] #[B]
+                anchor_info = anchors.get(tuple(t_list))
+                if anchor_info is not None:
+                    has_fixed, has_design, anchor = anchor_info
+                    anchor_probs = torch.nn.functional.one_hot(anchor, num_classes=self.num_letters).to(probs_sample.dtype)
+                    probs_sample = torch.where((has_fixed & has_design)[:, None], anchor_probs, probs_sample)
+                if tuple(t_list) in mixed_fixed_groups:
+                    # Fixed context must be decoded, but it is not sampled.
+                    probs_sample = torch.zeros_like(probs_sample)
+                    S_t = torch.zeros(probs_sample.shape[0], device=device, dtype=torch.long)
+                else:
+                    S_t = torch.multinomial(probs_sample, 1)[:,0] #[B]
                 for t in t_list:
                     chain_mask_t = chain_mask[:,t] #[B]
                     all_probs[:,t] = (chain_mask_t[:,None]*probs_sample).float() #[B,self.num_letters - 1]
                     S_true_t = S_true[:,t] #[B]
-                    S_t = (S_t*chain_mask_t+S_true_t*(1.0-chain_mask_t)).long()
-                    h_S[:,t] = self.W_s(S_t)
-                    S[:,t] = S_t
+                    S_member = (S_t*chain_mask_t+S_true_t*(1.0-chain_mask_t)).long()
+                    h_S[:,t] = self.W_s(S_member)
+                    S[:,t] = S_member
                 
             output_dict = {"S": S, "sampling_probs": all_probs, "log_probs": all_log_probs, "decoding_order": decoding_order.repeat(B_decoder,1)}
         return output_dict

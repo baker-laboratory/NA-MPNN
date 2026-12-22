@@ -348,6 +348,8 @@ def main(args):
             #add additional keys to the feature dictionary
             feature_dict["temperature"] = args.temperature
             feature_dict["bias"] = (-1e8*omit_AA[None,None,:]+bias_AA).repeat([1,L,1])
+            if any(remapped_symmetry_residues):
+                feature_dict["omit_mask"] = omit_AA[None,None,:].bool().expand(B,L,-1)
             if args.pair_bias_AA:
                 feature_dict["pair_bias"] = make_pair_bias(feature_dict["chain_labels"][0], feature_dict["R_idx"][0], pair_bias_AA)
             feature_dict["symmetry_residues"] = remapped_symmetry_residues
