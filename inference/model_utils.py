@@ -128,6 +128,26 @@ class ProteinMPNN(nn.Module):
         chain_mask = mask*chain_mask #update chain_M to include missing regions
         decoding_order = torch.argsort((chain_mask+0.0001)*(torch.abs(randn))) #[numbers will be smaller for places where chain_M = 0.0 and higher for places where chain_M = 1.0]
         if len(symmetry_list_of_lists[0])==0 and len(symmetry_list_of_lists)==1:
+            protein_names = ("ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL")
+            dna_names = ("DA", "DC", "DG", "DT")
+            rna_names = ("A", "C", "G", "U")
+            token_types = torch.zeros((3, self.num_letters), dtype=torch.bool, device=device)
+            missing_types = []
+            for polymer, names in enumerate((protein_names, dna_names, rna_names)):
+                missing_types.append(any(name not in self.restype_to_int for name in names))
+                indices = [self.restype_to_int[name] for name in names if name in self.restype_to_int]
+                token_types[polymer, indices] = True
+            polymer_masks = torch.stack((feature_dict["protein_mask"], feature_dict["dna_mask"], feature_dict["rna_mask"]), dim=-1).bool()
+            legal = (polymer_masks[..., None] & token_types).any(dim=-2)
+            if "omit_mask" in feature_dict:
+                legal &= ~feature_dict["omit_mask"].bool()
+            active = chain_mask.bool()
+            missing = torch.tensor(missing_types, dtype=torch.bool, device=device)
+            invalid_static = active & ((polymer_masks.sum(dim=-1) != 1) | (polymer_masks & missing).any(dim=-1) | ~legal.any(dim=-1))
+            if invalid_static.any():
+                raise ValueError("Designed position has no unambiguous polymer-compatible token")
+            invalid_distribution = torch.zeros((), dtype=torch.bool, device=device)
+            legal = legal.repeat(B_decoder, 1, 1)
             E_idx = E_idx.repeat(B_decoder, 1, 1)
             permutation_matrix_reverse = torch.nn.functional.one_hot(decoding_order, num_classes=L).float()
             order_mask_backward = torch.einsum('ij, biq, bjp->bqp',(1-torch.triu(torch.ones(L,L, device=device))), permutation_matrix_reverse, permutation_matrix_reverse)
@@ -190,22 +210,17 @@ class ProteinMPNN(nn.Module):
                 log_probs = torch.nn.functional.log_softmax(logits, dim=-1) #[B,self.num_letters]
 
                 
+                sample_logits = logits+bias_t
                 if pair_bias_flag:
-                    probs = torch.nn.functional.softmax((logits+bias_t+pair_bias_t) / temperature, dim=-1) #[B,self.num_letters]
-                else:
-                    probs = torch.nn.functional.softmax((logits+bias_t) / temperature, dim=-1) #[B,self.num_letters]
-
-                if self.model_type == "na_mpnn":
-                    probs[:, self.restype_to_int["UNK"]] = 0
-                    probs[:, self.restype_to_int["DX"]] = 0
-                    probs[:, self.restype_to_int["RX"]] = 0
-                    probs[:, self.restype_to_int["MAS"]] = 0
-                    probs[:, self.restype_to_int["PAD"]] = 0
-
-                    probs_sample = probs/torch.sum(probs, dim=-1, keepdim=True)
-                else:
-                    print("Choose --model_type flag from currently available models")
-                    sys.exit()
+                    sample_logits = sample_logits+pair_bias_t
+                legal_t = torch.gather(legal, 1, t[:,None,None].repeat(1,1,self.num_letters))[:,0,:]
+                probs = torch.nn.functional.softmax((sample_logits / temperature).masked_fill(~legal_t, -torch.inf), dim=-1)
+                usable = torch.isfinite(probs).all(dim=-1)
+                active_t = chain_mask_t.bool()
+                invalid_distribution |= (active_t & ~usable).any()
+                native = torch.gather(S_true, 1, t[:,None])[:,0]
+                native_probs = torch.nn.functional.one_hot(native.long(), num_classes=self.num_letters).to(probs.dtype)
+                probs_sample = torch.where((active_t & usable)[:,None], probs, native_probs)
                 S_t = torch.multinomial(probs_sample, 1)[:,0] #[B]
 
                 all_probs.scatter_(1, t[:,None,None].repeat(1,1,self.num_letters - 1), (chain_mask_t[:,None,None]*probs_sample[:,None,:]).float())
@@ -215,6 +230,8 @@ class ProteinMPNN(nn.Module):
                 h_S.scatter_(1, t[:,None,None].repeat(1,1,h_S.shape[-1]), self.W_s(S_t)[:,None,:])
                 S.scatter_(1, t[:,None], S_t[:,None])
                 
+            if invalid_distribution:
+                raise ValueError("Designed position has no finite polymer-compatible probability mass")
             output_dict = {"S": S, "sampling_probs": all_probs, "log_probs": all_log_probs, "decoding_order": decoding_order}
         else:
             #weights for symmetric design

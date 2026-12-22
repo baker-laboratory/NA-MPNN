@@ -352,6 +352,7 @@ def main(args):
                 feature_dict["pair_bias"] = make_pair_bias(feature_dict["chain_labels"][0], feature_dict["R_idx"][0], pair_bias_AA)
             feature_dict["symmetry_residues"] = remapped_symmetry_residues
             feature_dict["symmetry_weights"] = symmetry_weights
+            feature_dict["omit_mask"] = omit_AA[None,None,:].bool().expand(B,L,-1)
             #----
 
             sampling_probs_list = []
