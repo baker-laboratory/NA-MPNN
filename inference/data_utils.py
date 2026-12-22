@@ -317,7 +317,7 @@ def parse_PDB(input_path: str,
         # rna mask, since the rna will also have all the dna backbone atoms.
         dna_mask = np.prod(xyz_65_m[:, dna_backbone_indices], axis = -1) - rna_mask
     
-    rna_mask_for_token_conversion = xyz_65_m[:, atom_order["O2'"]]
+    rna_mask_for_token_conversion = rna_mask
     
     mask = protein_mask + dna_mask + rna_mask
 
