@@ -386,22 +386,21 @@ class ProteinMPNN(nn.Module):
         h_V, h_E, E_idx = self.encode(feature_dict)
 
         chain_mask = mask*chain_mask #update chain_M to include missing regions
-        decoding_order = torch.argsort((chain_mask+0.0001)*(torch.abs(randn))) #[numbers will be smaller for places where chain_M = 0.0 and higher for places where chain_M = 1.0]
-
-        permutation_matrix_reverse = torch.nn.functional.one_hot(decoding_order, num_classes=L).float()
-        order_mask_backward = torch.einsum('ij, biq, bjp->bqp',(1-torch.triu(torch.ones(L,L, device=device))), permutation_matrix_reverse, permutation_matrix_reverse)
-        mask_attend = torch.gather(order_mask_backward, 2, E_idx).unsqueeze(-1)
-        mask_1D = mask.view([B, L, 1, 1])
-        mask_bw = mask_1D * mask_attend
-        mask_fw = mask_1D * (1. - mask_attend)
-
-        #repeat for decoding
+        # Each decoding evaluation needs its own mask and neighbor indices.
         S_true = S_true.repeat(B_decoder, 1)
         h_V = h_V.repeat(B_decoder, 1, 1)
         h_E = h_E.repeat(B_decoder, 1, 1, 1)
         E_idx = E_idx.repeat(B_decoder, 1, 1)
         chain_mask = chain_mask.repeat(B_decoder, 1)
         mask = mask.repeat(B_decoder, 1)
+        decoding_order = torch.argsort((chain_mask+0.0001)*(torch.abs(randn)))
+
+        permutation_matrix_reverse = torch.nn.functional.one_hot(decoding_order, num_classes=L).float()
+        order_mask_backward = torch.einsum('ij, biq, bjp->bqp',(1-torch.triu(torch.ones(L,L, device=device))), permutation_matrix_reverse, permutation_matrix_reverse)
+        mask_attend = torch.gather(order_mask_backward, 2, E_idx).unsqueeze(-1)
+        mask_1D = mask.view([B * B_decoder, L, 1, 1])
+        mask_bw = mask_1D * mask_attend
+        mask_fw = mask_1D * (1. - mask_attend)
 
         h_S = self.W_s(S_true)
         h_ES = cat_neighbors_nodes(h_S, h_E, E_idx)
@@ -420,7 +419,7 @@ class ProteinMPNN(nn.Module):
         logits = self.W_out(h_V)
         log_probs = torch.nn.functional.log_softmax(logits, dim=-1)
 
-        output_dict = {"S": S_true, "log_probs": log_probs, "decoding_order": decoding_order[0]}
+        output_dict = {"S": S_true, "log_probs": log_probs, "decoding_order": decoding_order}
         return output_dict
 
 class ProteinFeaturesNA(nn.Module):
